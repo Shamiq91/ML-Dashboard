@@ -1,6 +1,7 @@
 """Central configuration: every threshold and limit lives here, never inline."""
 from __future__ import annotations
 
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -32,7 +33,11 @@ class Settings(BaseSettings):
 
     # --- Reproducibility / resources --------------------------------------
     random_seed: int = 42
-    n_jobs: int = 2
+    n_jobs: int = 2  # also caps PyTorch's intra-op threads
+    # Run PyTorch / TabNet fits and predictions in one spawned worker process instead of this one. On macOS LightGBM
+    # and torch each bring their own OpenMP runtime (libomp); loaded into one process the two clash (segfault or
+    # deadlock, whichever is imported first), so the server process must never load torch there.
+    torch_subprocess: bool = sys.platform == "darwin"
     test_size: float = 0.2
     val_fraction_of_train: float = 0.2  # 0.8 * 0.2 = 16% -> 64/16/20 split
     min_rows_warning: int = 20

@@ -3,9 +3,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App.jsx'
 
-function mockFetch(health = true) {
+function mockFetch(health = true, models = null) {
   globalThis.fetch = vi.fn(async (url) => {
     const path = String(url).replace(/^https?:\/\/[^/]+/, '')
+    if (path === '/api/v1/models' && models) return new Response(JSON.stringify({ models, total: models.length }), { status: 200 })
     if (path.startsWith('/health') && health) return new Response(JSON.stringify({ status: 'ok' }), { status: 200 })
     if (path.startsWith('/api/v1/runs')) return new Response(JSON.stringify({ runs: [], total: 0 }), { status: 200 })
     if (path.startsWith('/api/v1/datasets')) return new Response(JSON.stringify({ datasets: [], total: 0 }), { status: 200 })
@@ -51,6 +52,24 @@ describe('empty dashboard', () => {
     fireEvent.click(screen.getByTestId('opt-tune'))
     expect(screen.getByTestId('opt-tune').textContent).toBe('TUNE ON')
     expect(screen.getByTestId('opt-trials').value).toBe('15')
+  })
+})
+
+describe('model registry labels', () => {
+  it('no model claims a GPU from the built-in list, and the badge follows the server registry', async () => {
+    mockFetch()
+    const { unmount } = render(<App />)
+    await waitFor(() => expect(screen.getByText('API OK')).toBeTruthy())
+    fireEvent.click(screen.getByTestId('tab-REGISTRY'))
+    expect(screen.getAllByTitle('CPU').length).toBeGreaterThan(20)
+    expect(screen.queryAllByTitle('GPU')).toHaveLength(0)
+    expect(screen.queryByText('ADF')).toBeNull()
+    expect(screen.queryByText('STL')).toBeNull()
+    unmount()
+    mockFetch(true, [{ abbr: 'PTM', hw: 'GPU', hyperparams_text: 'hidden=64-32' }])
+    render(<App />)
+    fireEvent.click(screen.getByTestId('tab-REGISTRY'))
+    await waitFor(() => expect(screen.queryAllByTitle('GPU')).toHaveLength(1))
   })
 })
 

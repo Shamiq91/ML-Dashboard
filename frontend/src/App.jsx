@@ -95,13 +95,13 @@ const modelInfo = (m, task) => {
 }
 
 export const CATALOG = [
-  { abbr: 'XGB', name: 'XGBoost', fam: 'ENS', hw: 'GPU', iterative: true, hp: 'n_estimators=200, max_depth=6, lr=0.1', est: '~3 s' },
+  { abbr: 'XGB', name: 'XGBoost', fam: 'ENS', hw: 'CPU', iterative: true, hp: 'n_estimators=200, max_depth=6, lr=0.1', est: '~3 s' },
   { abbr: 'LGB', name: 'LightGBM', fam: 'ENS', hw: 'CPU', iterative: true, hp: 'n_estimators=200, num_leaves=31, lr=0.1', est: '~2 s' },
   { abbr: 'RFR', name: 'Random Forest', fam: 'ENS', hw: 'CPU', hp: 'n_estimators=200, max_depth=12', est: '~4 s' },
-  { abbr: 'MLP', name: 'Multi-Layer Perceptron', fam: 'NN', hw: 'GPU', iterative: true, hp: 'hidden=64-32, lr=0.001, max_epochs=200', est: '~10 s' },
+  { abbr: 'MLP', name: 'Multi-Layer Perceptron', fam: 'NN', hw: 'CPU', iterative: true, hp: 'hidden=64-32, lr=0.001, max_epochs=200', est: '~10 s' },
   { abbr: 'SVM', name: 'Support Vector Machine', fam: 'SVM', hw: 'CPU', hp: 'kernel=rbf, C=1.0', est: '~12 s' },
   { abbr: 'LR', name: 'Logistic Regression', fam: 'LIN', hw: 'CPU', hp: 'C=1.0, max_iter=1000', est: '~1 s' },
-  { abbr: 'CAT', name: 'CatBoost', fam: 'ENS', hw: 'GPU', hp: 'iterations=300, depth=6, lr=0.1', est: '~8 s' },
+  { abbr: 'CAT', name: 'CatBoost', fam: 'ENS', hw: 'CPU', hp: 'iterations=300, depth=6, lr=0.1', est: '~8 s' },
   { abbr: 'ETC', name: 'Extra Trees', fam: 'ENS', hw: 'CPU', hp: 'n_estimators=200, max_depth=12', est: '~3 s' },
   { abbr: 'GBM', name: 'Gradient Boosting', fam: 'ENS', hw: 'CPU', hp: 'n_estimators=150, max_depth=3, lr=0.1', est: '~9 s' },
   { abbr: 'ADA', name: 'AdaBoost', fam: 'ENS', hw: 'CPU', hp: 'n_estimators=100, lr=1.0', est: '~3 s' },
@@ -116,10 +116,13 @@ export const CATALOG = [
   { abbr: 'SGD', name: 'SGD Classifier', fam: 'LIN', hw: 'CPU', hp: 'loss=log_loss, max_iter=1000', est: '~1 s' },
   { abbr: 'QDA', name: 'Quadratic Discriminant Analysis', fam: 'LIN', hw: 'CPU', hp: 'reg_param=0.1', est: '<1 s' },
   { abbr: 'LNR', name: 'Linear Regression', fam: 'LIN', hw: 'CPU', hp: 'fit_intercept=True', est: '<1 s' },
-  { abbr: 'TAB', name: 'TabNet', fam: 'NN', hw: 'GPU', iterative: true, hp: 'n_d=8, n_a=8, n_steps=3, max_epochs=60', est: '~30 s' },
-  { abbr: 'PTM', name: 'PyTorch MLP', fam: 'NN', hw: 'GPU', iterative: true, hp: 'hidden=64-32, lr=0.001, dropout=0.1, max_epochs=100', est: '~10 s' },
+  { abbr: 'TAB', name: 'TabNet', fam: 'NN', hw: 'CPU', iterative: true, hp: 'n_d=8, n_a=8, n_steps=3, max_epochs=60', est: '~30 s' },
+  { abbr: 'PTM', name: 'PyTorch MLP', fam: 'NN', hw: 'CPU', iterative: true, hp: 'hidden=64-32, lr=0.001, dropout=0.1, max_epochs=100', est: '~10 s' },
 ]
 const CAT = Object.fromEntries(CATALOG.map((m) => [m.abbr, m]))
+/** A catalog entry with the server's hardware badge and hyperparameter text laid over it: the backend registry is the
+ *  source of truth, the built-in list above is only the fallback until it loads (or if it cannot). */
+const specOf = (s, abbr) => (CAT[abbr] ? { ...CAT[abbr], ...(s.registry[abbr] || {}) } : null)
 const FAMILIES = ['ALL', 'LIN', 'TREE', 'ENS', 'SVM', 'NN', 'NB', 'KNN']
 const STATES = ['ALL', 'TRAINED', 'AVAIL', 'QUEUED', 'N/A']
 const isSupported = (abbr, task = 'classification') => modelAbbrs(task).includes(abbr)
@@ -140,7 +143,7 @@ const LEGEND = [
     items: [['ABR', 'Abbreviation'], ['FAM', 'Family (LIN/TREE/ENS/SVM/NN/NB/KNN)'], ['SEL', 'Selected for race'], ['TRAINED', 'Has results'], ['AVAIL', 'Available, not run'], ['QUEUED', 'Waiting to run'], ['N/A', 'Unavailable']],
   },
   { title: 'STATS', items: [['STD', 'Std Deviation'], ['NULL', 'Missing count'], ['OVF', 'Overfit (val loss rising, or train-test gap > 0.10; gap not used for RFR/ETC/BAG)'], ['UNF', 'Underfit (chance-level, or R2 near 0, on training data)'], ['MARG', 'Marginal'], ['SKIP', 'Test skipped'], ['N/A', 'Not applicable (categorical target)'], ['ERR', 'Model failed'], ['DW', 'Durbin-Watson'], ['SW', 'Shapiro-Wilk'], ['BP', 'Breusch-Pagan']] },
-  { title: 'ANALYSIS', items: [['TUN', 'Tuned with Optuna (best of N cross-validated trials)'], ['ROC', 'True-positive vs false-positive rate'], ['PR', 'Precision vs recall'], ['THR', 'Decision threshold: score at or above it flags the positive class'], ['SHAP', 'Per-feature push on a prediction'], ['PERM', 'Permutation importance: score drop when a column is shuffled'], ['ADF', 'Stationarity test (p < 0.05 = stationary)'], ['STL', 'Trend / seasonal / residual split']] },
+  { title: 'ANALYSIS', items: [['TUN', 'Tuned with Optuna (best of N cross-validated trials)'], ['ROC', 'True-positive vs false-positive rate'], ['PR', 'Precision vs recall'], ['THR', 'Decision threshold: score at or above it flags the positive class'], ['SHAP', 'Per-feature push on a prediction'], ['PERM', 'Permutation importance: score drop when a column is shuffled']] },
   { title: 'REGRESSION', items: [['R2', 'Variance explained (1 = perfect, 0 = predicts the mean)'], ['RMSE', 'Root mean squared error, target units'], ['MAE', 'Mean absolute error, target units']] },
   { title: 'RADIO', items: [['T+MM:SS', 'Time since session start'], [{ text: '#e4e4e7', label: 'INFO' }, 'zinc/white'], [{ text: C.yellow, label: 'WARN' }, 'yellow'], [{ text: C.red, label: 'ERROR' }, 'red'], [{ text: C.green, label: 'SUCCESS' }, 'green']] },
   { title: 'COLORS', items: [[{ sq: C.purple }, 'Leader/Best'], [{ sq: C.green }, 'Pass/OK'], [{ sq: C.yellow }, 'Warning'], [{ sq: C.red }, 'Fail/Multicollinear (|r| > 0.85)']] },
@@ -180,6 +183,7 @@ const idlePanels = () => Object.fromEntries(PANEL_KEYS.map((k) => [k, R0]))
 
 const initialState = {
   api: 'unknown',
+  registry: {},
   radioConn: 'offline',
   uploading: false,
   file: null,
@@ -205,7 +209,7 @@ const initialState = {
   radio: [],
 }
 
-const freshSession = (s) => ({ ...initialState, api: s.api, opts: s.opts, radioConn: s.radioConn })
+const freshSession = (s) => ({ ...initialState, api: s.api, registry: s.registry, opts: s.opts, radioConn: s.radioConn })
 const clearResults = { board: null, job: null, selected: null, tele: {} }
 const boardRows = (board) => (board && board.leaderboard ? board.leaderboard : [])
 /** Cache-buster for analysis endpoints: changes on every training job and every cleaning step. */
@@ -233,6 +237,8 @@ function reducer(s, a) {
   switch (a.type) {
     case 'API_STATUS':
       return { ...s, api: a.value }
+    case 'REGISTRY':
+      return { ...s, registry: a.value }
     case 'RADIO_CONN':
       return { ...s, radioConn: a.value }
     case 'UPLOAD_START':
@@ -256,6 +262,8 @@ function reducer(s, a) {
         targetBusy: false,
         target: a.target,
         targetInfo: a.info,
+        // the server forgets the positive class when the target changes, so the picker starts again at AUTO
+        opts: { ...s.opts, positive: 'auto' },
         data: idlePanels(),
         assumpColumn: '',
         clean: {
@@ -464,10 +472,23 @@ function makeActions(getState, dispatch) {
     if (e instanceof ApiError && e.status === 409 && e.code === 'NAN_REMAINING') dispatch({ type: 'FLASH' })
   }
 
+  /** Hardware and hyperparameter labels from the backend registry, fetched once. */
+  const loadRegistry = async () => {
+    if (Object.keys(getState().registry).length) return
+    try {
+      const body = await api.get('/api/v1/models')
+      const value = Object.fromEntries(((body && body.models) || []).map((m) => [m.abbr, { hw: m.hw, hp: m.hyperparams_text }]))
+      if (Object.keys(value).length) dispatch({ type: 'REGISTRY', value })
+    } catch {
+      /* keep the built-in catalog */
+    }
+  }
+
   const checkHealth = async () => {
     try {
       await api.get('/health')
       dispatch({ type: 'API_STATUS', value: 'ok' })
+      loadRegistry()
     } catch {
       dispatch({ type: 'API_STATUS', value: 'down' })
     }
@@ -535,6 +556,18 @@ function makeActions(getState, dispatch) {
       loadPanels(info.task)
     } catch (e) {
       dispatch({ type: 'TARGET_BUSY', value: false })
+      handle(e)
+    }
+  }
+
+  /** Save the positive class on the session right away, so the Model lab scores the same class before any dashboard run. */
+  const setPositive = async (value) => {
+    const id = sid()
+    try {
+      // saved first: the Model lab refits when this option changes and must read the new class
+      if (id && getState().target) await api.patch(`${sx(id)}/positive-class`, { positive_class: value === 'auto' ? null : value })
+      if (sid() === id) dispatch({ type: 'OPT', k: 'positive', v: value })
+    } catch (e) {
       handle(e)
     }
   }
@@ -667,7 +700,7 @@ function makeActions(getState, dispatch) {
     if (id) api.del(sx(id)).catch(() => {})
   }
 
-  return { checkHealth, refreshStage, loadPanel, loadPanels, uploadFile, setTarget, clean, transform, undoClean, loadTelemetry, runPipeline, resetSession }
+  return { checkHealth, refreshStage, loadPanel, loadPanels, uploadFile, setTarget, setPositive, clean, transform, undoClean, loadTelemetry, runPipeline, resetSession }
 }
 
 /** Per-session WebSocket with capped exponential backoff; heartbeat/error frames are not log lines. */
@@ -953,7 +986,7 @@ function TopBar({ view, setView }) {
             <select data-testid="opt-positive" className={ctl}
               title="The class the model is trying to detect. AUTO picks the rarer class."
               value={bal.classes.some((c) => c.label === s.opts.positive) ? s.opts.positive : 'auto'}
-              onChange={(e) => dispatch({ type: 'OPT', k: 'positive', v: e.target.value })}>
+              onChange={(e) => actions.setPositive(e.target.value)}>
               <option value="auto">AUTO{bal.default_positive ? ` → ${String(bal.default_positive).toUpperCase()} (RARER CLASS)` : ''}</option>
               {bal.classes.map((c) => (
                 <option key={c.label} value={c.label}>{`${c.label.toUpperCase()} · ${fmtInt(c.count)} ROWS · ${fmtPct1(c.ratio)}`}</option>
@@ -1447,7 +1480,7 @@ function Leaderboard() {
         const flags = item.kind === 'result' ? fitFlags(r, thresholds) : null
         const ovf = Boolean(flags && flags.overfit)
         const f1Color = ovf ? C.red : isLeader ? C.purple : '#fff'
-        const hw = CAT[item.abbr] ? CAT[item.abbr].hw : 'CPU'
+        const hw = CAT[item.abbr] ? specOf(s, item.abbr).hw : 'CPU'
         return (
           <div
             key={item.abbr}
@@ -1526,7 +1559,7 @@ function Registry() {
   )
   const checked = modelAbbrs(taskOf(s)).filter((x) => s.sel[x])
   const running = s.job && s.job.status === 'RUNNING'
-  const detail = pick ? modelInfo(CAT[pick], taskOf(s)) : null
+  const detail = pick ? modelInfo(specOf(s, pick), taskOf(s)) : null
   const result = detail ? boardRows(s.board).find((r) => abbrOfRow(r) === detail.abbr) : null
   const chip = (active, text, onClick) => (
     <button key={text} type="button" onClick={onClick} className={`h-5 px-1 text-[10px] uppercase border ${active ? 'bg-white text-black border-white font-bold' : 'bg-zinc-950 text-zinc-300 border-zinc-700'}`}>
@@ -1583,7 +1616,7 @@ function Registry() {
             <span className="text-white font-bold">{m.abbr}</span>
             <span className="truncate text-zinc-400">{modelInfo(m, taskOf(s)).name}</span>
             <span className="text-zinc-300">{m.fam}</span>
-            <Dot color={m.hw === 'GPU' ? C.gpu : C.cpu} title={m.hw} />
+            <Dot color={specOf(s, m.abbr).hw === 'GPU' ? C.gpu : C.cpu} title={specOf(s, m.abbr).hw} />
             <span className="font-bold" style={{ color }}>{st}</span>
           </div>
         )
@@ -2319,7 +2352,7 @@ export default function App() {
               sessionId={state.session ? state.session.id : null}
               target={state.target}
               task={taskOf(state)}
-              dataKey={`${state.dataVer}:${state.target || ''}:${taskOf(state)}:${state.stage || ''}:${state.data.missing.data ? state.data.missing.data.total_missing : ''}`}
+              dataKey={`${state.dataVer}:${state.target || ''}:${taskOf(state)}:${state.opts.positive}:${state.stage || ''}:${state.data.missing.data ? state.data.missing.data.total_missing : ''}`}
               columns={state.session ? Object.keys(state.session.upload.dtypes) : []}
               onOpenDashboard={() => setView('dashboard')}
             />

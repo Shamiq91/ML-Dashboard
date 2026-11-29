@@ -10,6 +10,7 @@ import numpy as np
 from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.linear_model import LinearRegression
 
+from app.config import Settings, get_settings
 from app.errors import BadRequestError
 from app.services.tasks import is_regression
 
@@ -68,6 +69,8 @@ class ModelSpec:
     abbr: str
     name: str
     family: str
+    # "CPU", or "GPU" for a model that trains on a CUDA GPU when one is present (see ``device``). XGBoost, CatBoost and
+    # sklearn's MLP are "CPU": they are built without device="cuda" / task_type="GPU", so they never use a GPU here.
     hw: str
     hyperparams: dict[str, Any]
     est_time: str
@@ -80,6 +83,8 @@ class ModelSpec:
     unavailable_reason: str | None = None
     note: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    # Displayed hyper-parameters whose real value is the same-named ``Settings`` field (not passed to the factory).
+    from_settings: tuple[str, ...] = ()
 
     def supports(self, task: str) -> bool:
         """Whether the model can run for ``task`` (``classification`` or ``regression``)."""
@@ -93,13 +98,27 @@ class ModelSpec:
             return False, self.unavailable_reason or "not available"
         return True, None
 
+    def device(self) -> str:
+        """Where this model actually trains on this machine: "GPU" only for a GPU-capable model with CUDA present."""
+        if self.hw != "GPU":
+            return "CPU"
+        from app.services.torch_models import cuda_available
+
+        return "GPU" if cuda_available() else "CPU"
+
     def search_space(self) -> dict[str, tuple[Any, ...]]:
         """Tunable hyper-parameters (declarative; see ``SEARCH_SPACES``). Empty when the model has none."""
         return SEARCH_SPACES.get(self.key, {})
 
-    def hyperparams_text(self) -> str:
+    def shown_hyperparams(self, settings: Settings | None = None) -> dict[str, Any]:
+        """Hyper-parameters as displayed: the catalog values plus those the pipeline takes from ``settings``."""
+        settings = settings or get_settings()
+        return {**self.hyperparams, **{name: getattr(settings, name) for name in self.from_settings}}
+
+    def hyperparams_text(self, settings: Settings | None = None) -> str:
         """Human string such as ``n_estimators=200, max_depth=6, lr=0.1``."""
-        return ", ".join(f"{'lr' if k == 'learning_rate' else k}={v}" for k, v in self.hyperparams.items())
+        shown = self.shown_hyperparams(settings)
+        return ", ".join(f"{'lr' if k == 'learning_rate' else k}={v}" for k, v in shown.items())
 
     def build(self, seed: int, n_jobs: int, task: str = "classification") -> Any:
         """Instantiate a fresh estimator (the regressor counterpart when ``task`` is regression)."""
@@ -264,13 +283,13 @@ def _lnr(seed: int, n_jobs: int, hp: dict[str, Any]) -> Any:
 def _tab(seed: int, n_jobs: int, hp: dict[str, Any]) -> Any:
     from app.services.torch_models import TabNetClassifierW
 
-    return TabNetClassifierW(random_state=seed, **hp)
+    return TabNetClassifierW(random_state=seed, n_jobs=n_jobs, **hp)
 
 
 def _ptm(seed: int, n_jobs: int, hp: dict[str, Any]) -> Any:
     from app.services.torch_models import TorchMLPClassifier
 
-    return TorchMLPClassifier(random_state=seed, **hp)
+    return TorchMLPClassifier(random_state=seed, n_jobs=n_jobs, **hp)
 
 
 # --- regression counterparts (keyed like the catalog; models absent here are classification-only) ------
@@ -398,13 +417,13 @@ def _r_knn(seed: int, n_jobs: int, hp: dict[str, Any]) -> Any:
 def _r_tab(seed: int, n_jobs: int, hp: dict[str, Any]) -> Any:
     from app.services.torch_models import TabNetRegressorW
 
-    return TabNetRegressorW(random_state=seed, **hp)
+    return TabNetRegressorW(random_state=seed, n_jobs=n_jobs, **hp)
 
 
 def _r_ptm(seed: int, n_jobs: int, hp: dict[str, Any]) -> Any:
     from app.services.torch_models import TorchMLPRegressor
 
-    return TorchMLPRegressor(random_state=seed, **hp)
+    return TorchMLPRegressor(random_state=seed, n_jobs=n_jobs, **hp)
 
 
 _REGRESSORS: dict[str, Factory] = {
@@ -420,7 +439,7 @@ _LNR_NOTE = (
 )
 
 CATALOG: tuple[ModelSpec, ...] = (
-    ModelSpec("xgboost", "XGB", "XGBoost", "ENS", "GPU",
+    ModelSpec("xgboost", "XGB", "XGBoost", "ENS", "CPU",
               {"n_estimators": 200, "max_depth": 6, "learning_rate": 0.1}, "~3 s", _xgb,
               iterative=True, requires="xgboost"),
     ModelSpec("lightgbm", "LGB", "LightGBM", "ENS", "CPU",
@@ -428,14 +447,14 @@ CATALOG: tuple[ModelSpec, ...] = (
               iterative=True, requires="lightgbm"),
     ModelSpec("random_forest", "RFR", "Random Forest", "ENS", "CPU",
               {"n_estimators": 200, "max_depth": 12}, "~4 s", _rf, memorizes=True),
-    ModelSpec("mlp", "MLP", "Multi-Layer Perceptron", "NN", "GPU",
-              {"hidden_layers": "64-32", "learning_rate_init": 0.001, "max_epochs": 200}, "~10 s", _mlp,
-              scaled=True, iterative=True),
+    ModelSpec("mlp", "MLP", "Multi-Layer Perceptron", "NN", "CPU",
+              {"hidden_layers": "64-32", "learning_rate_init": 0.001}, "~10 s", _mlp,
+              scaled=True, iterative=True, from_settings=("max_epochs",)),  # epoch cap of the partial_fit loop
     ModelSpec("svm", "SVM", "Support Vector Machine", "SVM", "CPU",
               {"kernel": "rbf", "C": 1.0}, "~12 s", _svm, scaled=True),
     ModelSpec("logistic_regression", "LR", "Logistic Regression", "LIN", "CPU",
               {"C": 1.0, "max_iter": 1000}, "~1 s", _lr, scaled=True),
-    ModelSpec("catboost", "CAT", "CatBoost", "ENS", "GPU",
+    ModelSpec("catboost", "CAT", "CatBoost", "ENS", "CPU",
               {"iterations": 300, "depth": 6, "learning_rate": 0.1}, "~8 s", _cat, requires="catboost"),
     ModelSpec("extra_trees", "ETC", "Extra Trees", "ENS", "CPU",
               {"n_estimators": 200, "max_depth": 12}, "~3 s", _etc, memorizes=True),

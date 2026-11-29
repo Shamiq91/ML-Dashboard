@@ -1078,7 +1078,7 @@ function XgbCards({ c, labels, task, extras, setExtras }) {
             <Line dataKey="val" name="validation rows" stroke={K.cyan} dot={false} isAnimationActive={false} />
           </LineChart>
         </Box>
-        <Stats items={[['ROUNDS', L.n_rounds], ['BEST ROUND', L.best_iteration, K.green], ['EARLY STOPPED', L.early_stopped ? 'YES' : 'NO'], ['FIT / VALIDATION ROWS', `${fInt(L.inner_rows)} / ${fInt(L.val_rows)}`], L.loss_units && ['UNITS', L.loss_units]]} />
+        <Stats items={[['ROUNDS', L.n_rounds], ['BEST ROUND', L.best_iteration, K.green], ['EARLY STOPPED', L.early_stopped ? 'YES' : 'NO'], ['CURVE FIT / VALIDATION ROWS', `${fInt(L.inner_rows)} / ${fInt(L.val_rows)}`], L.final_rows != null && ['FINAL MODEL ROWS', fInt(L.final_rows)], L.loss_units && ['UNITS', L.loss_units]]} />
       </Card>
       <ImportanceBars testid="card-importance" title="Feature importance" help={HELP.xgbImp} rows={c.importance[imp]}
         right={<Seg value={imp} onChange={setImp} options={[['gain', 'GAIN'], ['splits', 'SPLITS'], ['cover', 'COVER']]} />} />

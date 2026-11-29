@@ -314,3 +314,12 @@ def test_assumptions_follow_the_chosen_task(client: TestClient) -> None:
     assert client.get(f"{U}/{sid2}/assumptions").json()["normality"]["result"] == "N/A"
     client.post(f"{U}/{sid2}/target", json={"target_column": "rating", "task": "regression"})
     assert client.get(f"{U}/{sid2}/assumptions").json()["normality"]["result"] in {"PASS", "FAIL"}
+
+
+def test_hardware_badges_match_where_models_train(client: TestClient) -> None:
+    import sys
+
+    hw = {m["abbr"]: m["hw"] for m in client.get("/api/v1/models").json()["models"]}
+    assert hw["XGB"] == hw["MLP"] == hw["CAT"] == "CPU"  # built without device="cuda" / task_type="GPU"
+    if sys.platform == "darwin":  # no CUDA on macOS, so nothing may claim a GPU, and the check must not load torch here
+        assert set(hw.values()) == {"CPU"} and "torch" not in sys.modules

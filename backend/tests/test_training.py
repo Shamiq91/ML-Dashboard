@@ -27,6 +27,8 @@ def test_registry_catalog(client: TestClient) -> None:
     assert by["TAB"]["available"] is True and by["TAB"]["regression"] is True and by["TAB"]["tunable"] is True
     assert by["PTM"]["family"] == "NN" and "hidden" in by["PTM"]["search_space"]
     assert "one-vs-rest" in by["LNR"]["note"] and by["LNR"]["hyperparams_text"] == "fit_intercept=True"
+    # the sklearn MLP's epoch cap is the telemetry loop's settings.max_epochs (40 in the test settings)
+    assert by["MLP"]["hyperparams"]["max_epochs"] == 40 and "max_epochs=40" in by["MLP"]["hyperparams_text"]
     sid = ready_session(client)
     assert all(m["state"] in {"AVAIL", "N/A"} for m in client.get(f"{U}/{sid}/models").json()["models"])
 

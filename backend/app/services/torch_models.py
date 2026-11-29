@@ -3,16 +3,157 @@
 Both expose ``fit(X, y, eval_set=...)`` and fill ``history_`` (per-epoch train/val loss and a val score) so the
 dashboard can draw the same training telemetry it draws for XGBoost/LightGBM/MLP. Torch is imported lazily so the rest
 of the backend starts fast and still works if torch is not installed.
+
+Process isolation (``settings.torch_subprocess``, on by default on macOS): LightGBM links one OpenMP runtime (a
+Homebrew/conda ``libomp``) and torch bundles another. When both are loaded into one process, dyld coalesces their weak
+C++ template symbols, so one runtime's worker threads execute the other's code on its own data structures. The result is
+a segfault or a deadlock, whichever library is imported first, so changing the import order cannot fix it. These
+estimators therefore fit and predict inside a single spawned worker process that imports torch before anything else.
+The server process never imports torch; it keeps the fitted network only as pickled bytes. Callers see an ordinary
+sklearn estimator. A script that starts the worker must keep its own top-level code (and any LightGBM import) under
+``if __name__ == "__main__":``, because spawn re-imports the main module in the child.
 """
 from __future__ import annotations
 
 import contextlib
+import functools
+import hashlib
+import importlib
+import importlib.util
 import io
+import multiprocessing
+import pickle
+import sys
+import threading
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from typing import Any
 
 import numpy as np
 from sklearn.base import BaseEstimator, ClassifierMixin, RegressorMixin
 from sklearn.model_selection import train_test_split
+
+# --- torch worker process ---------------------------------------------------------------------------------
+_POOL: ProcessPoolExecutor | None = None
+_POOL_LOCK = threading.Lock()
+_WORKER_CACHE: dict[str, dict[str, Any]] = {}  # inside the worker: unpickled networks by blob digest
+_WORKER_CACHE_SIZE = 8
+
+
+def _isolated() -> bool:
+    """Whether torch work goes to the worker process (see the module docstring)."""
+    from app.config import get_settings
+
+    return get_settings().torch_subprocess
+
+
+def _worker_call(fn: Any, *args: Any) -> Any:
+    """Run ``fn(*args)`` in the torch worker process, starting it on first use."""
+    global _POOL
+    with _POOL_LOCK:
+        if _POOL is None:
+            # the initializer makes torch's libomp the first OpenMP runtime loaded in the worker
+            _POOL = ProcessPoolExecutor(
+                max_workers=1, mp_context=multiprocessing.get_context("spawn"),
+                initializer=importlib.import_module, initargs=("torch",),
+            )
+        pool = _POOL
+    try:
+        return pool.submit(fn, *args).result()
+    except BrokenProcessPool as exc:
+        with _POOL_LOCK:
+            if _POOL is pool:
+                _POOL = None  # the next call starts a fresh worker
+        raise RuntimeError("The PyTorch worker process stopped unexpectedly.") from exc
+
+
+def _limit_threads(n_jobs: int | None) -> None:
+    """Cap torch's intra-op thread pool at ``n_jobs`` (``None`` leaves torch's default)."""
+    if n_jobs is None or n_jobs < 1:
+        return
+    import torch
+
+    if torch.get_num_threads() != n_jobs:
+        torch.set_num_threads(int(n_jobs))
+
+
+def _worker_fit(
+    cls: type, params: dict[str, Any], X: Any, y: Any, eval_set: Any, sample_weight: Any,
+) -> tuple[dict[str, Any], bytes, str]:
+    """Worker side of ``fit``: train in-process, return the plain fitted attributes and the pickled torch objects."""
+    est = cls(**params)
+    est._fit_local(X, y, eval_set, sample_weight)
+    torch_part = {k: est.__dict__.pop(k) for k in cls._torch_attrs}
+    blob = pickle.dumps(torch_part)
+    key = hashlib.sha1(blob).hexdigest()
+    _remember(key, torch_part)
+    plain = {k: v for k, v in est.__dict__.items() if k.endswith("_") and not k.startswith("_")}
+    return plain, blob, key
+
+
+def _worker_predict(cls: type, key: str, blob: bytes, method: str, X: np.ndarray, n_jobs: int | None) -> np.ndarray:
+    """Worker side of a prediction: rebuild (or reuse) the network and call the local ``method``."""
+    _limit_threads(n_jobs)
+    torch_part = _WORKER_CACHE.get(key)
+    if torch_part is None:
+        torch_part = pickle.loads(blob)
+        _remember(key, torch_part)
+    shell = cls.__new__(cls)
+    shell.__dict__.update(torch_part)
+    return getattr(shell, method)(X)
+
+
+def _remember(key: str, torch_part: dict[str, Any]) -> None:
+    _WORKER_CACHE[key] = torch_part
+    while len(_WORKER_CACHE) > _WORKER_CACHE_SIZE:
+        _WORKER_CACHE.pop(next(iter(_WORKER_CACHE)))
+
+
+class _TorchBacked(BaseEstimator):
+    """Routes torch work to this process or to the worker; subclasses implement ``_fit_local`` and local predictors."""
+
+    _torch_attrs: tuple[str, ...] = ()  # fitted attributes that hold torch objects
+
+    def fit(self, X: Any, y: Any, eval_set: tuple[Any, Any] | None = None, sample_weight: Any = None) -> Any:
+        """Fit (in the torch worker process when isolation is on)."""
+        if not _isolated():
+            return self._fit_local(X, y, eval_set, sample_weight)
+        plain, blob, key = _worker_call(_worker_fit, type(self), self.get_params(), X, y, eval_set, sample_weight)
+        for k in self._torch_attrs:
+            self.__dict__.pop(k, None)
+        self.__dict__.update(plain)
+        self._torch_blob, self._torch_key = blob, key
+        return self
+
+    def _torch(self, method: str, X: Any) -> np.ndarray:
+        """Call the torch-backed ``method`` on ``X`` wherever the fitted network lives."""
+        x = np.asarray(X, dtype="float32")
+        if all(k in self.__dict__ for k in self._torch_attrs):
+            return getattr(self, method)(x)
+        if _isolated():
+            n_jobs = getattr(self, "n_jobs", None)
+            return _worker_call(_worker_predict, type(self), self._torch_key, self._torch_blob, method, x, n_jobs)
+        # fitted in a worker but loaded where isolation is off (e.g. an exported bundle on Linux): restore in-process
+        self.__dict__.update(pickle.loads(self._torch_blob))
+        return getattr(self, method)(x)
+
+
+def _cuda_check() -> bool:
+    import torch
+
+    return bool(torch.cuda.is_available())
+
+
+@functools.lru_cache(maxsize=1)
+def cuda_available() -> bool:
+    """Whether the torch models will train on a CUDA GPU (what ``pick_device`` picks), for the hardware badge.
+
+    Never loads torch into this process while isolation is on: on macOS there is no CUDA build of torch at all, and
+    elsewhere the question goes to the torch worker.
+    """
+    if sys.platform == "darwin" or importlib.util.find_spec("torch") is None:
+        return False
+    return bool(_worker_call(_cuda_check)) if _isolated() else _cuda_check()
 
 
 def pick_device() -> str:
@@ -48,14 +189,16 @@ def _hidden(spec: str | tuple[int, ...] | list[int]) -> list[int]:
 
 
 # --- PyTorch MLP ------------------------------------------------------------------------------------------
-class _TorchMLPBase(BaseEstimator):
+class _TorchMLPBase(_TorchBacked):
     """Shared training loop; subclasses fix the task (classification / regression)."""
 
     _classification = True
+    _torch_attrs = ("net_",)
 
     def __init__(
         self, hidden: str = "64-32", lr: float = 1e-3, weight_decay: float = 1e-4, dropout: float = 0.1,
         max_epochs: int = 100, batch_size: int = 256, patience: int = 10, random_state: int = 42,
+        n_jobs: int | None = None,
     ) -> None:
         self.hidden = hidden
         self.lr = lr
@@ -65,6 +208,7 @@ class _TorchMLPBase(BaseEstimator):
         self.batch_size = batch_size
         self.patience = patience
         self.random_state = random_state
+        self.n_jobs = n_jobs
 
     def _build(self, n_in: int, n_out: int) -> Any:
         import torch.nn as nn
@@ -77,11 +221,12 @@ class _TorchMLPBase(BaseEstimator):
         layers.append(nn.Linear(width, n_out))
         return nn.Sequential(*layers)
 
-    def fit(self, X: Any, y: Any, eval_set: tuple[Any, Any] | None = None, sample_weight: Any = None) -> "_TorchMLPBase":
+    def _fit_local(self, X: Any, y: Any, eval_set: tuple[Any, Any] | None, sample_weight: Any) -> "_TorchMLPBase":
         """Train with Adam and early stopping on validation loss; keeps the best weights."""
         import torch
         import torch.nn as nn
 
+        _limit_threads(self.n_jobs)
         torch.manual_seed(self.random_state)
         x = np.asarray(X, dtype="float32")
         y = np.asarray(y)
@@ -155,10 +300,13 @@ class _TorchMLPBase(BaseEstimator):
         return self
 
     def _raw(self, X: Any) -> np.ndarray:
+        return self._torch("_raw_local", X)
+
+    def _raw_local(self, X: np.ndarray) -> np.ndarray:
         import torch
 
         with torch.no_grad():
-            return self.net_(torch.as_tensor(np.asarray(X, dtype="float32"))).numpy()
+            return self.net_(torch.as_tensor(X)).numpy()
 
 
 class TorchMLPClassifier(ClassifierMixin, _TorchMLPBase):
@@ -189,14 +337,16 @@ class TorchMLPRegressor(RegressorMixin, _TorchMLPBase):
 
 
 # --- TabNet -----------------------------------------------------------------------------------------------
-class _TabNetBase(BaseEstimator):
+class _TabNetBase(_TorchBacked):
     """Wrap ``pytorch_tabnet`` behind the sklearn API with early stopping and a loss history."""
 
     _classification = True
+    _torch_attrs = ("model_",)
 
     def __init__(
         self, n_d: int = 8, n_a: int = 8, n_steps: int = 3, gamma: float = 1.3, lr: float = 0.02,
         max_epochs: int = 60, batch_size: int = 512, patience: int = 10, random_state: int = 42,
+        n_jobs: int | None = None,
     ) -> None:
         self.n_d = n_d
         self.n_a = n_a
@@ -207,11 +357,13 @@ class _TabNetBase(BaseEstimator):
         self.batch_size = batch_size
         self.patience = patience
         self.random_state = random_state
+        self.n_jobs = n_jobs
 
-    def fit(self, X: Any, y: Any, eval_set: tuple[Any, Any] | None = None, sample_weight: Any = None) -> "_TabNetBase":
+    def _fit_local(self, X: Any, y: Any, eval_set: tuple[Any, Any] | None, sample_weight: Any) -> "_TabNetBase":
         """Train TabNet with early stopping on a validation set (internal 10 % split if none is given)."""
         from pytorch_tabnet.tab_model import TabNetClassifier, TabNetRegressor
 
+        _limit_threads(self.n_jobs)
         x = np.asarray(X, dtype="float32")
         y = np.asarray(y)
         per_class = _class_weights(y, sample_weight) if self._classification else None
@@ -264,7 +416,10 @@ class TabNetClassifierW(ClassifierMixin, _TabNetBase):
 
     def predict_proba(self, X: Any) -> np.ndarray:
         """Class probabilities."""
-        return np.asarray(self.model_.predict_proba(np.asarray(X, dtype="float32")))
+        return self._torch("_proba_local", X)
+
+    def _proba_local(self, X: np.ndarray) -> np.ndarray:
+        return np.asarray(self.model_.predict_proba(X))
 
     def predict(self, X: Any) -> np.ndarray:
         """Most probable class."""
@@ -278,7 +433,10 @@ class TabNetRegressorW(RegressorMixin, _TabNetBase):
 
     def predict(self, X: Any) -> np.ndarray:
         """Predicted values."""
-        return np.asarray(self.model_.predict(np.asarray(X, dtype="float32"))).ravel()
+        return self._torch("_predict_local", X)
+
+    def _predict_local(self, X: np.ndarray) -> np.ndarray:
+        return np.asarray(self.model_.predict(X)).ravel()
 
 
 def fit_torch_with_telemetry(

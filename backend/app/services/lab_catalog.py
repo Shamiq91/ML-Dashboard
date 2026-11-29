@@ -250,7 +250,9 @@ LAB_MODELS: dict[str, LabModel] = {
             (
                 Param("n_estimators", "Trees", "int", 200, "More trees = more stable, never worse, but slower.",
                       lo=10, hi=600, step=10, sweep=(10, 25, 50, 100, 200, 400)),
-                Param("max_depth", "Max depth", "int", 0, "Depth of each tree.", lo=0, hi=40, step=1, zero_means="no limit",
+                Param("max_depth", "Max depth", "int", 12,
+                      "Depth of each tree. Starts at 12, the dashboard's setting, so both views score the same forest; "
+                      "0 grows every tree to full depth.", lo=0, hi=40, step=1, zero_means="no limit",
                       sweep=(2, 4, 6, 8, 10, 15, 20, 0)),
                 Param("min_samples_leaf", "Min samples per leaf", "int", 1, "Bigger leaves = smoother forest.",
                       lo=1, hi=100, step=1, sweep=(1, 2, 5, 10, 20, 50)),

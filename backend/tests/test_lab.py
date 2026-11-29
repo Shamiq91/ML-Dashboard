@@ -247,3 +247,48 @@ def test_summary_names_coded_classes_with_their_column(client: TestClient) -> No
     assert client.post(f"{U}/{sid}/target", json={"target_column": "churn"}).status_code == 200
     score = next(line["text"] for line in fit(client, sid, "logistic_regression")["summary"]["lines"] if line["label"] == "SCORE")
     assert "on the `churn = 1` class" in score and "always guessing `churn = 0`" in score
+
+
+def test_positive_class_reaches_the_lab_before_any_dashboard_run(client: TestClient) -> None:
+    sid = ready_session(client)
+    default = fit(client, sid, "logistic_regression")["data"]["class_labels"]
+    chosen = default[0]  # the class AUTO did not pick
+    r = client.patch(f"{U}/{sid}/positive-class", json={"positive_class": chosen})
+    assert r.status_code == 200 and r.json()["positive_class"] == chosen
+    assert fit(client, sid, "logistic_regression")["data"]["class_labels"][1] == chosen
+    assert client.patch(f"{U}/{sid}/positive-class", json={"positive_class": None}).json()["positive_class"] is None
+    assert fit(client, sid, "logistic_regression")["data"]["class_labels"] == default
+    bad = client.patch(f"{U}/{sid}/positive-class", json={"positive_class": "Maybe"})
+    assert bad.status_code == 400 and bad.json()["error_code"] == "UNKNOWN_POSITIVE_CLASS"
+
+
+def test_positive_class_needs_a_two_class_target(client: TestClient) -> None:
+    sid = upload(client)
+    assert client.patch(f"{U}/{sid}/positive-class", json={"positive_class": "Yes"}).json()["error_code"] == "TARGET_NOT_SET"
+    sid = regression_session(client)
+    r = client.patch(f"{U}/{sid}/positive-class", json={"positive_class": "1"})
+    assert r.status_code == 400 and r.json()["error_code"] == "NOT_BINARY"
+
+
+def test_xgboost_final_model_uses_every_training_row(client: TestClient) -> None:
+    sid = ready_session(client)
+    b = fit(client, sid, "xgboost", params={"n_estimators": 60, "early_stopping_rounds": 5})
+    loss = b["charts"]["loss"]
+    assert loss["final_rows"] == b["data"]["train_rows"] > loss["inner_rows"]
+    assert loss["final_rounds"] == (loss["best_iteration"] if loss["early_stopped"] else loss["n_rounds"])
+    plain = fit(client, sid, "xgboost", params={"n_estimators": 40})["charts"]["loss"]
+    assert plain["final_rows"] == b["data"]["train_rows"] and plain["final_rounds"] == 40
+
+
+def test_penalised_linear_models_keep_every_one_hot_level(client: TestClient) -> None:
+    sid = ready_session(client)
+    n = {pen: fit(client, sid, "logistic_regression", params={"penalty": pen})["charts"]["logistic"]["n_coefficients"]
+         for pen in ("none", "l2")}
+    assert n["l2"] == n["none"] + 1  # "plan" has three levels: the unpenalised fit drops one as its baseline
+
+
+def test_random_forest_default_depth_matches_the_dashboard(client: TestClient) -> None:
+    rf = next(m for m in client.get("/api/v1/lab/models").json()["models"] if m["key"] == "random_forest")
+    lab_depth = next(p for p in rf["params"] if p["name"] == "max_depth")["default"]
+    from app.services.model_registry import CATALOG
+    assert lab_depth == next(s for s in CATALOG if s.key == "random_forest").hyperparams["max_depth"] == 12

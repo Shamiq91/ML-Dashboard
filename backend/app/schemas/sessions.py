@@ -54,6 +54,21 @@ class TargetRequest(ApiModel):
     )
 
 
+class PositiveClassRequest(ApiModel):
+    """Choose which class of a two-class target the metrics are about (``null`` = the rarer class)."""
+
+    positive_class: str | None = None
+
+    model_config = ConfigDict(protected_namespaces=(), json_schema_extra={"example": {"positive_class": "Yes"}})
+
+
+class PositiveClassResponse(ApiModel):
+    """The positive class now stored on the session."""
+
+    session_id: str
+    positive_class: str | None
+
+
 class TargetResponse(ApiModel):
     """Description of the selected target."""
 

@@ -678,6 +678,8 @@ def run_training(
                 if spec.key == "mlp" and curve["train_loss"]:
                     # same number of epochs as the telemetry run (sklearn may still stop earlier on convergence)
                     estimator.set_params(max_iter=len(curve["train_loss"]))
+            elif spec.key == "mlp":
+                estimator.set_params(max_iter=settings.max_epochs)  # no telemetry run: same cap the registry shows
             started = time.perf_counter()
             with _warnings.catch_warnings():
                 _warnings.simplefilter("ignore", ConvergenceWarning)
@@ -739,7 +741,7 @@ def run_training(
             if report is not None and report.get("n_trials"):
                 summary = {k: report.get(k) for k in ("applied", "n_trials", "default_score", "best_score", "improvement", "metric", "best_params", "note")}
             row = {
-                "model": spec.key, "abbr": spec.abbr, "family": spec.family, "hw": spec.hw,
+                "model": spec.key, "abbr": spec.abbr, "family": spec.family, "hw": spec.device(),
                 "name": spec.name.replace("Classifier", "Regressor") if regression else spec.name,
                 "task": prepared.task,
                 **metrics,

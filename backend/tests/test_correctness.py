@@ -1,6 +1,11 @@
 """Regression tests for calculation bugs: scores vs predictions, class weighting, positive class, target safety."""
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -77,6 +82,38 @@ def test_torch_mlp_uses_class_weights() -> None:
     weights = np.where(y == 1, (y == 0).sum() / (y == 1).sum(), 1.0)
     weighted = TorchMLPClassifier(max_epochs=40, random_state=0).fit(x, y, sample_weight=weights)
     assert weighted.predict(x).sum() > plain.predict(x).sum()
+
+
+_OPENMP_SCRIPT = """
+import sys
+if __name__ == "__main__":
+    import numpy as np
+    from lightgbm import LGBMClassifier
+    from app.services.model_registry import resolve_model
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(500, 8)).astype("float32")
+    y = (x[:, 0] + x[:, 1] > 0).astype(int)
+    LGBMClassifier(n_estimators=50, n_jobs=2, verbose=-1).fit(x, y)
+    ptm = resolve_model("torch_mlp").build(0, 2)
+    ptm.set_params(max_epochs=20).fit(x, y)
+    LGBMClassifier(n_estimators=50, n_jobs=2, verbose=-1).fit(x, y)
+    assert ptm.predict(x).shape == (500,)
+    assert "torch" not in sys.modules
+    print("OK")
+"""
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="LightGBM/torch OpenMP clash is macOS-specific")
+def test_torch_runs_beside_lightgbm_without_openmp_clash(tmp_path) -> None:
+    """LightGBM then torch in one process used to segfault/deadlock on macOS (two libomp runtimes)."""
+    pytest.importorskip("torch")
+    pytest.importorskip("lightgbm")
+    script = tmp_path / "openmp_clash.py"
+    script.write_text(_OPENMP_SCRIPT)
+    backend = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "PYTHONPATH": str(backend), "MLDASH_TORCH_SUBPROCESS": "true"}
+    run = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=180, env=env)
+    assert run.returncode == 0 and "OK" in run.stdout, (run.returncode, run.stderr[-2000:])
 
 
 @pytest.mark.parametrize("op", [

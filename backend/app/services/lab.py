@@ -140,9 +140,20 @@ def load_data(session: Session, settings: Settings, task: str, features: list[st
     return data
 
 
+def _drop_first(model: LabModel, params: dict[str, Any]) -> bool:
+    """Drop one one-hot level only for an unpenalised linear fit (OLS / plain logit), where keeping every level makes
+    the coefficients unidentifiable. With a ridge/lasso/l1/l2 penalty every level is kept, as on the dashboard, so
+    the penalty treats all categories alike instead of shrinking them toward an arbitrary baseline level."""
+    if model.key == "linear_regression":
+        return params.get("regularization") == "none"
+    if model.key == "logistic_regression":
+        return params.get("penalty") == "none"
+    return False
+
+
 def lab_preprocessor(x: pd.DataFrame, scale: bool, settings: Settings, drop_first: bool = False) -> ColumnTransformer:
     """Scaling / one-hot / ordinal encoding (fit on training rows only). Linear models drop one level per
-    one-hot column so the coefficients are identifiable (the dropped level is the baseline)."""
+    one-hot column so the coefficients are identifiable (the dropped level is the baseline); see ``_drop_first``."""
     numeric = [c for c in x.columns if ptypes.is_numeric_dtype(x[c])]
     categorical = [c for c in x.columns if c not in numeric]
     low = [c for c in categorical if x[c].nunique() <= settings.onehot_max_cardinality]
@@ -266,7 +277,7 @@ def _cv(model: LabModel, task: str, params: dict[str, Any], data: LabData, scale
     else:
         splitter = KFold(folds, shuffle=True, random_state=seed)
     scoring, label = primary_scoring(task, len(data.class_labels))
-    pipe = Pipeline([("prep", lab_preprocessor(x, scale, settings, model.key in LINEAR)),
+    pipe = Pipeline([("prep", lab_preprocessor(x, scale, settings, _drop_first(model, params))),
                      ("clf", build_estimator(model, task, params, seed, settings.n_jobs))])
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -733,6 +744,19 @@ def _xgb_fit(est: Any, Xt_tr: np.ndarray, y_tr: np.ndarray, task: str, k: int, s
             "inner_rows": int(len(inner)), "val_rows": int(len(val)), "loss_units": "scaled target" if task == REGRESSION else None}
 
 
+def _xgb_refit(est: Any, Xt_tr: np.ndarray, y_tr: np.ndarray, loss: dict[str, Any]) -> None:
+    """Refit on every training row after the curve fit, as the dashboard does.
+
+    The curve fit only saw the inner 80 %; the final model keeps the same rounds (the early-stopped best round when
+    early stopping fired) but learns from all of ``Xt_tr``, so the reported training rows are the rows it used.
+    """
+    rounds = loss["best_iteration"] if loss["early_stopped"] else loss["n_rounds"]
+    est.set_params(n_estimators=int(rounds), early_stopping_rounds=None)
+    est.fit(Xt_tr, y_tr, verbose=False)
+    loss["final_rows"] = int(len(y_tr))
+    loss["final_rounds"] = int(rounds)
+
+
 def _xgb_importance(est: Any, names: list[str], owner: list[str]) -> dict[str, Any]:
     booster = est.get_booster()
     out: dict[str, Any] = {}
@@ -1184,8 +1208,8 @@ class LabFit:
 
 
 def _fit(model: LabModel, task: str, params: dict[str, Any], data: LabData, scale: bool, settings: Settings) -> LabFit:
-    """Fit ``model`` on the training rows exactly as the lab shows it (XGBoost with its inner validation split,
-    random forests grown with warm start)."""
+    """Fit ``model`` on the training rows exactly as the lab shows it (XGBoost: loss curve from an inner validation
+    split, then a final fit on every training row; random forests grown with warm start)."""
     seed = settings.random_seed
     k = len(data.class_labels)
     x_tr, x_te = data.X.iloc[data.train], data.X.iloc[data.test]
@@ -1193,7 +1217,7 @@ def _fit(model: LabModel, task: str, params: dict[str, Any], data: LabData, scal
     if model.key == "svm" and len(y_tr) > settings.lab_svm_max_rows:
         keep, _, _ = cap_rows(np.arange(len(y_tr)), y_tr, settings.lab_svm_max_rows, seed, task == CLASSIFICATION)
         x_tr, y_tr = x_tr.iloc[keep], y_tr[keep]
-    prep = lab_preprocessor(x_tr, scale, settings, model.key in LINEAR)
+    prep = lab_preprocessor(x_tr, scale, settings, _drop_first(model, params))
     Xt_tr = np.asarray(prep.fit_transform(x_tr), dtype=float)
     Xt_te = np.asarray(prep.transform(x_te), dtype=float)
     est = build_estimator(model, task, params, seed, settings.n_jobs, fit_time=True)
@@ -1203,6 +1227,7 @@ def _fit(model: LabModel, task: str, params: dict[str, Any], data: LabData, scal
         warnings.simplefilter("always")
         if model.key == "xgboost":
             extra["loss"] = _xgb_fit(est, Xt_tr, y_tr, task, k, seed)
+            _xgb_refit(est, Xt_tr, y_tr, extra["loss"])
         elif model.key == "random_forest":
             extra["growth"] = _forest_growth(est, Xt_tr, y_tr, Xt_te, y_te, task, params["bootstrap"])
         else:
@@ -1335,7 +1360,7 @@ def sweep_payload(session: Session, settings: Settings, key: str, req: Any) -> d
         tr = data.train
         pick, _, _ = cap_rows(tr, data.yfit[tr], settings.lab_sweep_max_rows, seed, task == CLASSIFICATION)
         x, y = data.X.iloc[pick], data.yfit[pick]
-        pipe = Pipeline([("prep", lab_preprocessor(x, req.scale, settings, model.key in LINEAR)),
+        pipe = Pipeline([("prep", lab_preprocessor(x, req.scale, settings, _drop_first(model, params))),
                          ("clf", build_estimator(model, task, params, seed, settings.n_jobs))])
         cv = (StratifiedKFold if task == CLASSIFICATION else KFold)(settings.lab_sweep_folds, shuffle=True, random_state=seed)
         with warnings.catch_warnings():
@@ -1392,7 +1417,7 @@ def sweep_payload(session: Session, settings: Settings, key: str, req: Any) -> d
     if task == CLASSIFICATION:
         folds = max(2, min(folds, int(np.bincount(y).min())))
     cv = (StratifiedKFold if task == CLASSIFICATION else KFold)(folds, shuffle=True, random_state=seed)
-    prep = lab_preprocessor(x, req.scale, settings, model.key in LINEAR)
+    prep = lab_preprocessor(x, req.scale, settings, _drop_first(model, params))
     train_grid: list[list[float | None]] = []
     val_grid: list[list[float | None]] = []
     std_grid: list[list[float | None]] = []

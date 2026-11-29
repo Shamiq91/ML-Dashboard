@@ -6,11 +6,13 @@ import asyncio
 from fastapi import APIRouter, File, UploadFile
 
 from app.deps import RadioDep, RunsDep, SessionDep, SettingsDep, StoreDep
-from app.errors import PayloadTooLargeError
+from app.errors import BadRequestError, PayloadTooLargeError
 from app.schemas.common import ErrorResponse
 from app.schemas.logs import LogsResponse
 from app.schemas.sessions import (
     DeleteResponse,
+    PositiveClassRequest,
+    PositiveClassResponse,
     SessionInfo,
     TargetRequest,
     TargetResponse,
@@ -85,6 +87,34 @@ async def set_target(body: TargetRequest, session: SessionDep, settings: Setting
         session_id=session.session_id, target_column=body.target_column, stage=session.stage.name,
         **info,
     )
+
+
+@router.patch(
+    "/{session_id}/positive-class",
+    response_model=PositiveClassResponse,
+    summary="Choose the positive class of a two-class target",
+    responses={400: {"model": ErrorResponse}},
+)
+async def set_positive_class(body: PositiveClassRequest, session: SessionDep) -> PositiveClassResponse:
+    """Store the positive class as soon as it is picked, so the Model lab uses it before the dashboard trains."""
+    async with session.lock:
+        if session.target is None or session.target not in session.working_df.columns:
+            raise BadRequestError("Select a target column first.", error_code="TARGET_NOT_SET")
+        if body.positive_class is not None:
+            labels = [str(v) for v in session.working_df[session.target].dropna().unique()]
+            if len(labels) != 2:
+                raise BadRequestError(
+                    "A positive class only applies to two-class targets.", error_code="NOT_BINARY",
+                    details={"classes": labels[:20]},
+                )
+            if str(body.positive_class) not in labels:
+                raise BadRequestError(
+                    f"Positive class '{body.positive_class}' is not a value of '{session.target}' "
+                    f"(classes: {', '.join(labels)}).",
+                    error_code="UNKNOWN_POSITIVE_CLASS", details={"classes": labels},
+                )
+        session.positive_class = body.positive_class
+    return PositiveClassResponse(session_id=session.session_id, positive_class=session.positive_class)
 
 
 @router.get("/{session_id}", response_model=SessionInfo, summary="Current pipeline stage and metadata")
