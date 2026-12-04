@@ -177,7 +177,12 @@ def apply_operation(df: pd.DataFrame, op: dict[str, Any], protected: set[str]) -
         _need(out, [c])
         s = out[c]
         if _numeric(s) and how not in ("in", "notin"):
-            value = float(value)
+            try:
+                value = float(value)
+            except (TypeError, ValueError) as exc:
+                raise BadRequestError(f"'{value}' is not a number but column '{c}' is numeric.", error_code="BAD_VALUE") from exc
+            if not np.isfinite(value):
+                raise BadRequestError(f"Filter value for '{c}' must be a finite number.", error_code="BAD_VALUE")
         if how == "eq":
             mask = s == value
         elif how == "ne":

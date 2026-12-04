@@ -113,6 +113,12 @@ def test_data_preview_profile_and_transform(client: TestClient) -> None:
     n_before = client.get(f"{U}/{sid}/preview").json()["total"]
     client.post(f"{U}/{sid}/transform", json={"operations": [{"op": "drop_duplicates"}, {"op": "drop_columns", "columns": ["nope"]}]})
     assert client.get(f"{U}/{sid}/preview").json()["total"] == n_before
+    # a non-numeric or non-finite filter value on a numeric column is a 400, and nothing changes
+    for value in ("abc", "nan", None):
+        op = {"op": "filter_rows", "column": "monthly_charges", "comparison": "gt", "value": value}
+        bad = client.post(f"{U}/{sid}/transform", json={"operations": [op]})
+        assert bad.status_code == 400 and bad.json()["error_code"] == "BAD_VALUE", (value, bad.text)
+    assert client.get(f"{U}/{sid}/preview").json()["total"] == n_before
     assert client.post(f"{U}/{sid}/transform", json={"operations": [{"op": "bogus"}]}).status_code == 422
     assert client.get(f"{U}/{sid}/preview?source=raw").json()["columns"][0]["name"] == "customer_id"
 
